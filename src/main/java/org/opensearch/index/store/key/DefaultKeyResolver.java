@@ -41,6 +41,8 @@ public class DefaultKeyResolver implements KeyResolver {
     private final Directory directory;
     private final MasterKeyProvider keyProvider;
     private final int shardId;
+    /** This resolver's entry in the registry and the node-level key cache, scoped to its index directory. */
+    private final ShardCacheKey cacheKey;
     private final NodeLevelKeyCache.IndexKeyGate indexGate;
 
     private static final String KEY_FILE = "keyfile";
@@ -71,9 +73,20 @@ public class DefaultKeyResolver implements KeyResolver {
         this.directory = directory;
         this.keyProvider = keyProvider;
         this.shardId = shardId;
+        this.cacheKey = new ShardCacheKey(indexUuid, shardId, indexName, ShardCacheKey.scopeOf(directory));
         this.indexGate = NodeLevelKeyCache.getInstance().indexGate(indexUuid);
         checkAccess();
         initialize(shardId);
+    }
+
+    /**
+     * This resolver's key in {@link ShardKeyResolverRegistry} and {@link NodeLevelKeyCache}, scoped to the
+     * index directory holding its keyfile.
+     *
+     * @return the key
+     */
+    public ShardCacheKey cacheKey() {
+        return cacheKey;
     }
 
     /**
@@ -178,10 +191,15 @@ public class DefaultKeyResolver implements KeyResolver {
         NodeLevelKeyCache.requireKeyAccess(indexGate);
     }
 
+    /**
+     * {@inheritDoc}
+     * Returns the master key. File-specific keys are derived on-demand from master key + messageId.
+     * The cache handles MasterKey Provider failures by returning the last known key.
+     */
     @Override
     public Key getDataKey() {
         try {
-            return NodeLevelKeyCache.getInstance().get(indexUuid, shardId, indexName, indexGate);
+            return NodeLevelKeyCache.getInstance().get(cacheKey, indexGate);
         } catch (Exception e) {
             // If it's already a KeyCacheException with clean message, just rethrow
             if (e instanceof KeyCacheException) {
