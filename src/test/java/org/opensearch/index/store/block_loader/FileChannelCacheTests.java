@@ -884,6 +884,30 @@ public class FileChannelCacheTests extends OpenSearchTestCase {
     }
 
     /**
+     * Cache miss into a full size-1 cache must still return a live channel.
+     * Caffeine can evict the just-inserted entry before a get-then-acquire
+     * caller pins it; acquire() has to pin in the loader so that eviction
+     * only drops the base ref. Pipeline #51 hit this in
+     * FileChannelCachePropertyTests.testAcquireAlwaysReturnsValidChannel.
+     */
+    public void testAcquireDistinctPathsSucceedsWhenMaxSizeIsOne() throws Exception {
+        FileChannelCache cache = new FileChannelCache(1, null);
+        try {
+            for (int i = 0; i < 200; i++) {
+                Path file = createTestFile();
+                String path = file.toAbsolutePath().normalize().toString();
+                try (RefCountedChannel ref = cache.acquire(path)) {
+                    assertNotNull("acquire must return a channel for " + path, ref);
+                    assertTrue("channel must stay readable after size-1 eviction churn", readAndValidate(ref.channel(), MAGIC));
+                }
+                cache.cleanUp();
+            }
+        } finally {
+            cache.close();
+        }
+    }
+
+    /**
      * Same scenario as above but using the real FileChannelCache API.
      * Proves that acquire() transparently opens a new FD when the old one was evicted.
      */
