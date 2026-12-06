@@ -100,15 +100,27 @@ public class FileChannelCache implements Closeable {
      * <p>If the cached entry was concurrently evicted (stale), this method
      * transparently evicts the stale entry and retries up to {@link #MAX_ACQUIRE_RETRIES} times.
      *
+     * <p>On a cache miss the I/O ref is pinned inside the loader, before Caffeine
+     * inserts the entry. A size-1 cache can otherwise evict that entry (and drop
+     * the base ref) before a get-then-acquire caller pins it.
+     *
      * @param normalizedPath the absolute normalized file path
      * @return an acquired RefCountedChannel — never null
      * @throws IOException if the channel cannot be opened or acquired after retries
      */
     public RefCountedChannel acquire(String normalizedPath) throws IOException {
         for (int attempt = 0; attempt < MAX_ACQUIRE_RETRIES; attempt++) {
+            boolean[] loaded = { false };
             RefCountedChannel ref;
             try {
-                ref = fdCache.get(normalizedPath, this::openChannel);
+                ref = fdCache.get(normalizedPath, path -> {
+                    loaded[0] = true;
+                    RefCountedChannel created = openChannel(path);
+                    // Pin before Caffeine inserts/evicts so a size-1 cache cannot
+                    // releaseBase() the only ref before this caller holds one.
+                    created.acquire();
+                    return created;
+                });
             } catch (RuntimeException e) {
                 // Caffeine wraps loader exceptions in RuntimeException.
                 // Unwrap so callers see the original IOException (e.g., NoSuchFileException).
@@ -116,6 +128,9 @@ public class FileChannelCache implements Closeable {
                     throw ioe;
                 }
                 throw e;
+            }
+            if (loaded[0]) {
+                return ref;
             }
             try {
                 return ref.acquire();
